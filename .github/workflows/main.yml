@@ -20,43 +20,52 @@ jobs:
       - name: prepare harness
         run: |
           cp -r ple/sample_submissions/local-model harness
-          sed -i 's#model_base_url: https://llm.example.org/v1#model_base_url: http://localhost:8090/v1#' harness/submission.yaml
+          sed -i 's#model_base_url: https://llm.example.org/v1#model_base_url: https://localhost:8090/v1#' harness/submission.yaml
           printf 'MODEL_API_KEY=stub\n' > local.env
-      - name: start stub model
+      - name: self-signed cert
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 1 \
+            -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+      - name: start stub model over https
         run: |
           cat > stub.py <<'PY'
+          import json, ssl
           from http.server import BaseHTTPRequestHandler, HTTPServer
-          import json
           class H(BaseHTTPRequestHandler):
+              def _send(self, obj):
+                  b = json.dumps(obj).encode()
+                  self.send_response(200)
+                  self.send_header('content-type', 'application/json')
+                  self.send_header('content-length', str(len(b)))
+                  self.end_headers()
+                  self.wfile.write(b)
               def do_POST(self):
                   n = int(self.headers.get('content-length', 0))
                   self.rfile.read(n)
-                  body = {"id": "stub", "object": "chat.completion", "created": 0, "model": "stub",
-                          "choices": [{"index": 0, "finish_reason": "stop",
-                                       "message": {"role": "assistant", "content": "stub"}}],
-                          "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
-                  b = json.dumps(body).encode()
-                  self.send_response(200)
-                  self.send_header('content-type', 'application/json')
-                  self.send_header('content-length', str(len(b)))
-                  self.end_headers()
-                  self.wfile.write(b)
+                  self._send({"id": "stub", "object": "chat.completion", "created": 0, "model": "stub",
+                              "choices": [{"index": 0, "finish_reason": "stop",
+                                           "message": {"role": "assistant", "content": "stub"}}],
+                              "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
               def do_GET(self):
-                  b = b'{"data": []}'
-                  self.send_response(200)
-                  self.send_header('content-type', 'application/json')
-                  self.send_header('content-length', str(len(b)))
-                  self.end_headers()
-                  self.wfile.write(b)
+                  self._send({"object": "list", "data": [{"id": "stub", "object": "model"}]})
               def log_message(self, *a):
                   pass
-          HTTPServer(('127.0.0.1', 8090), H).serve_forever()
+          ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          ctx.load_cert_chain('cert.pem', 'key.pem')
+          srv = HTTPServer(('127.0.0.1', 8090), H)
+          srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+          srv.serve_forever()
           PY
           nohup python3 stub.py > stub.log 2>&1 &
-          sleep 2
+          sleep 3
+          curl -sS --cacert cert.pem https://localhost:8090/v1/models
+          cat stub.log
       - name: run one dev task
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SSL_CERT_FILE: ${{ github.workspace }}/cert.pem
+          REQUESTS_CA_BUNDLE: ${{ github.workspace }}/cert.pem
+          NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/cert.pem
         run: |
           cd ple
-          uv run python eval/run.py ../harness --env-file ../local.env --model-base-url http://localhost:8090/v1 --tasks data-hall-mep-routing
+          uv run python eval/run.py ../harness --env-file ../local.env --model-base-url https://localhost:8090/v1 --tasks data-hall-mep-routing
