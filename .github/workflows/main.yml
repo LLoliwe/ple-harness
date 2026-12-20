@@ -26,6 +26,7 @@ jobs:
         run: |
           openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 1 \
             -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+          cat /etc/ssl/certs/ca-certificates.crt cert.pem > combined.pem
       - name: start stub model over https
         run: |
           cat > stub.py <<'PY'
@@ -63,8 +64,8 @@ jobs:
       - name: run one dev task
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          SSL_CERT_FILE: ${{ github.workspace }}/cert.pem
-          REQUESTS_CA_BUNDLE: ${{ github.workspace }}/cert.pem
+          SSL_CERT_FILE: ${{ github.workspace }}/combined.pem
+          REQUESTS_CA_BUNDLE: ${{ github.workspace }}/combined.pem
           NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/cert.pem
         run: |
           cd ple
