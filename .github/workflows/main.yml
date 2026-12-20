@@ -1,0 +1,59 @@
+name: devtask-stub
+on: workflow_dispatch
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: checkout ple
+        uses: actions/checkout@v4
+        with:
+          repository: google-research/ple
+          path: ple
+      - name: install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: prepare harness
+        run: |
+          cp -r ple/sample_submissions/local-model harness
+          sed -i 's#model_base_url: https://llm.example.org/v1#model_base_url: http://localhost:8090/v1#' harness/submission.yaml
+          printf 'MODEL_API_KEY=stub\n' > local.env
+      - name: start stub model
+        run: |
+          cat > stub.py <<'PY'
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          import json
+          class H(BaseHTTPRequestHandler):
+              def do_POST(self):
+                  n = int(self.headers.get('content-length', 0))
+                  self.rfile.read(n)
+                  body = {"id": "stub", "object": "chat.completion", "created": 0, "model": "stub",
+                          "choices": [{"index": 0, "finish_reason": "stop",
+                                       "message": {"role": "assistant", "content": "stub"}}],
+                          "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
+                  b = json.dumps(body).encode()
+                  self.send_response(200)
+                  self.send_header('content-type', 'application/json')
+                  self.send_header('content-length', str(len(b)))
+                  self.end_headers()
+                  self.wfile.write(b)
+              def do_GET(self):
+                  b = b'{"data": []}'
+                  self.send_response(200)
+                  self.send_header('content-type', 'application/json')
+                  self.send_header('content-length', str(len(b)))
+                  self.end_headers()
+                  self.wfile.write(b)
+              def log_message(self, *a):
+                  pass
+          HTTPServer(('127.0.0.1', 8090), H).serve_forever()
+          PY
+          nohup python3 stub.py > stub.log 2>&1 &
+          sleep 2
+      - name: run one dev task
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          cd ple
+          uv run python eval/run.py ../harness --env-file ../local.env --model-base-url http://localhost:8090/v1 --tasks data-hall-mep-routing
